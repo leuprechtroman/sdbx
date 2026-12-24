@@ -391,7 +391,7 @@ func Compile(c *config.Config, ctx Context) (*Policy, error) {
 			}
 		}
 		if !matched {
-			p.warn("%s: filesystem.deny_except: %s liegt unter keiner deny-Regel und hat keine Wirkung", it.Origin, r)
+			p.warn("%s: filesystem.deny_except: %s liegt unter keiner konkreten (nicht-Glob) deny-Regel und hat keine Wirkung", it.Origin, r)
 		}
 	}
 
