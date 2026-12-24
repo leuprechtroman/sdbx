@@ -157,6 +157,34 @@ func TestBuildArgsVariants(t *testing.T) {
 	}
 }
 
+// Ein except unter einem Schreibbereich bleibt beschreibbar (--bind), ein sonstiger except nur lesbar (--ro-bind).
+func TestBuildArgsWritableExcept(t *testing.T) {
+	p, r := basePolicy(), rt()
+	p.Rules = append(p.Rules, policy.Rule{
+		Kind: policy.KindDeny, Path: "/home/u/proj/data", Exists: true, IsDir: true,
+		Except: []string{"/home/u/proj/data/keep"}, Origin: config.Origin{Source: "test"},
+	})
+	l := NewLayout(p, r)
+	facts := fakeFacts()
+	base := facts.Stat
+	facts.Stat = func(path string) (bool, bool) {
+		if m, ok := map[string]bool{"/home/u/proj/data": true, "/home/u/proj/data/keep": true}[path]; ok {
+			return true, m
+		}
+		return base(path)
+	}
+	args, _ := BuildArgs(p, r, facts, l)
+	if indexOf(args, "--bind", "/home/u/proj/data/keep", "/home/u/proj/data/keep") < 0 {
+		t.Errorf("writbarer except muss --bind sein:\n%v", args)
+	}
+	if indexOf(args, "--ro-bind", "/home/u/proj/data/keep", "/home/u/proj/data/keep") >= 0 {
+		t.Errorf("writbarer except darf nicht --ro-bind sein:\n%v", args)
+	}
+	if indexOf(args, "--ro-bind", "/home/u/.ssh/known_hosts", "/home/u/.ssh/known_hosts") < 0 {
+		t.Errorf("nicht-writbarer except muss --ro-bind bleiben:\n%v", args)
+	}
+}
+
 func TestInitSpec(t *testing.T) {
 	p, r := basePolicy(), rt()
 	p.Limits = policy.Limits{MaxOpenFiles: 256, MaxFileSize: 1 << 20, CPUTime: time.Minute, MaxProcesses: 100}

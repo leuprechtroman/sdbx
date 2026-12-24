@@ -247,7 +247,13 @@ func BuildArgs(p *policy.Policy, rt *backend.Runtime, f Facts, l Layout) ([]stri
 			add("--tmpfs", in)
 			for _, e := range r.Except {
 				if ok, _ := f.Stat(e); ok {
-					add("--ro-bind", e, inner(e))
+					// Ein except, das unter einem Schreibbereich liegt, bleibt beschreibbar;
+					// sonst wäre er schreibgeschützt (und widerspräche der Policy).
+					if p.UnderWrite(e) {
+						add("--bind", e, inner(e))
+					} else {
+						add("--ro-bind", e, inner(e))
+					}
 				}
 			}
 			add("--remount-ro", in)

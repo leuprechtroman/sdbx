@@ -253,7 +253,12 @@ func Generate(p *policy.Policy, rt *backend.Runtime) (Profile, error) {
 		excepts = append(excepts, r.Except...)
 	}
 	for _, e := range excepts {
-		g.line("(allow file-read* (literal %s))", g.param("E", e))
+		// Ein except unter einem Schreibbereich bleibt beschreibbar; sonst nur lesbar.
+		access := "file-read*"
+		if p.UnderWrite(e) {
+			access = "file-read* file-write*"
+		}
+		g.line("(allow %s (literal %s))", access, g.param("E", e))
 	}
 	g.line("")
 

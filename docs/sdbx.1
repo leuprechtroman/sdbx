@@ -187,6 +187,12 @@ Additional writable path (repeatable).
 Additional readable path (repeatable).
 .It Fl \-deny Ar path
 Additionally block a path (repeatable).
+.It Fl \-deny-except Ar path
+Re-open a path under a blocked path, e.g.\& block
+.Ql /home
+but keep
+.Ql /home/u/proj
+readable (repeatable).
 .It Fl \-allow-domain Ar pattern
 Allow a domain, e.g.\&
 .Ql *.example.com
@@ -370,6 +376,33 @@ entry unlocks the bin directories in the home directory, also with a warning.
 Missing protected home directories below a writable area are created by
 .Nm
 before the start, so the sandbox cannot create and fill them itself.
+.Pp
+A
+.Ic deny
+rule always wins over a more specific
+.Ic read
+or
+.Ic write
+, so a blocked parent cannot be re-opened by a child
+.Ql read / write .
+Use
+.Ic filesystem.deny_except
+(or
+.Fl \-deny-except
+) to carve a hole in a blocked path, e.g.\&
+.Bd -literal -offset indent
+filesystem:
+  deny: [/home]
+  deny_except: [/home/u/git/proj]
+.Ed
+The excepted path becomes accessible again — writable if it lies in a
+write area, otherwise read-only; everything else under the
+.Ic deny
+stays blocked. A
+.Ic deny_except
+that falls under no
+.Ic deny
+rule is a no-op and is reported.
 .Sh ENVIRONMENT
 .Ss Outside the sandbox
 .Bl -tag -width Ds

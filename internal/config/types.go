@@ -174,6 +174,7 @@ type Filesystem struct {
 	Read          List    `yaml:"read"`
 	Write         List    `yaml:"write"`
 	Deny          List    `yaml:"deny"`
+	DenyExcept    List    `yaml:"deny_except"` // Pfade, die unter einer deny-Regel wieder lesbar bleiben
 	Readonly      List    `yaml:"readonly"`
 	Exempt        List    `yaml:"exempt"`
 	Unprotect     List    `yaml:"unprotect"`

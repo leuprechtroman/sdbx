@@ -117,6 +117,8 @@ An old `sdbx.yaml` in the repo is **no longer** loaded (warning); it stays write
 
 Protected paths (Git hooks, `~/.config/sdbx`, shell rc files …) stay write-protected even if a `write` entry covers or names them exactly. Protection can only be lifted with `filesystem.unprotect` (with a warning). Exception: an exactly matching `write` entry unlocks `~/bin`, `~/.local/bin` and `~/.local/share/bin`, e.g. for installers – also with a warning.
 
+A `deny` rule always wins over a more specific `read`/`write`, so a blocked parent cannot be re-opened by a child entry. To carve a hole in a blocked path, use `filesystem.deny_except` (or `--deny-except`): `deny: [/home]` + `deny_except: [/home/myuser/git/myproject]` blocks `/home` but keeps the project accessible — writable when it lies in a write area, otherwise read-only. A `deny_except` under no `deny` rule is a no-op and is reported.
+
 Useful commands:
 
 ```bash
