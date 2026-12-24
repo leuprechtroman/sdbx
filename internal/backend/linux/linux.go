@@ -255,6 +255,9 @@ func BuildArgs(p *policy.Policy, rt *backend.Runtime, f Facts, l Layout) ([]stri
 			}
 			if b, ok := underRO(in); ok {
 				notes = append(notes, fmt.Sprintf("Sperre %s entfällt: liegt unter bereits gesperrtem %s", in, b))
+				if len(r.Except) > 0 {
+					notes = append(notes, fmt.Sprintf("Ausnahme %s entfällt: liegt unter gesperrtem %s", r.Label(), b))
+				}
 				continue
 			}
 			_, isDir := f.Stat(h)

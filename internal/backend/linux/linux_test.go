@@ -219,6 +219,44 @@ func TestBuildArgsSubsumedDeny(t *testing.T) {
 	}
 }
 
+// Eine unter einem Eltern-tmpfs fallende Sperre entfällt – aber ihre Ausnahmen
+// (Except) müssten eigentlich weiterleben. Wird die Sperre übersprungen,
+// dürfen die Ausnahmen nicht stumm verschwinden: es muss eine Warnung geben.
+func TestBuildArgsSubsumedDenyKeepsExceptNote(t *testing.T) {
+	p, r := basePolicy(), rt()
+	// Eingebaute Deny-Regeln (z. B. /home/u/.ssh) weglassen, damit Eltern/Kind
+	// in dieser Reihenfolge sauber getestet werden können.
+	var kept []policy.Rule
+	for _, rl := range p.Rules {
+		if rl.Kind != policy.KindDeny {
+			kept = append(kept, rl)
+		}
+	}
+	p.Rules = append(kept,
+		policy.Rule{Kind: policy.KindDeny, Path: "/home/u", Exists: true, IsDir: true, Origin: config.Origin{Source: "test"}},
+		policy.Rule{Kind: policy.KindDeny, Path: "/home/u/.ssh", Exists: true, IsDir: true, Except: []string{"/home/u/.ssh/known_hosts"}, Origin: config.Origin{Source: "test"}},
+	)
+	l := NewLayout(p, r)
+	facts := fakeFacts()
+	base := facts.Stat
+	facts.Stat = func(path string) (bool, bool) {
+		if m, ok := map[string]bool{"/home/u": true, "/home/u/.ssh": true}[path]; ok {
+			return true, m
+		}
+		return base(path)
+	}
+	args, notes := BuildArgs(p, r, facts, l)
+	if indexOf(args, "--tmpfs", "/home/u") < 0 {
+		t.Errorf("Eltern-Sperre muss bleiben:\n%v", args)
+	}
+	if i := indexOf(args, "--tmpfs", "/home/u/.ssh"); i >= 0 {
+		t.Errorf("redundante Kind-Sperre muss entfallen:\n%v", args)
+	}
+	if !strings.Contains(strings.Join(notes, "\n"), "Ausnahme") {
+		t.Errorf("Hinweis zur entfallenen Ausnahme fehlt: %v", notes)
+	}
+}
+
 func TestInitSpec(t *testing.T) {
 	p, r := basePolicy(), rt()
 	p.Limits = policy.Limits{MaxOpenFiles: 256, MaxFileSize: 1 << 20, CPUTime: time.Minute, MaxProcesses: 100}
