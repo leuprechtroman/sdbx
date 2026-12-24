@@ -185,6 +185,40 @@ func TestBuildArgsWritableExcept(t *testing.T) {
 	}
 }
 
+// Eine Sperre, die unter einer bereits gesperrten Mündung liegt, ist redundant
+// (der Eltern-tmpfs verbirgt sie) und muss entfallen – sonst scheitert bwrap mit
+// "Can't mkdir … Read-only file system", weil der Mountpunkt auf dem ro-Eltern-FS
+// nicht angelegt werden kann (z. B. deny: [~] plus eingebaute Secret-Sperrliste).
+func TestBuildArgsSubsumedDeny(t *testing.T) {
+	p, r := basePolicy(), rt()
+	p.Rules = append(p.Rules,
+		policy.Rule{Kind: policy.KindDeny, Path: "/home/u", Exists: true, IsDir: true, Origin: config.Origin{Source: "test"}},
+		policy.Rule{Kind: policy.KindDeny, Path: "/home/u/.mozilla", Exists: true, IsDir: true, Origin: config.Origin{Source: "test"}},
+	)
+	l := NewLayout(p, r)
+	facts := fakeFacts()
+	base := facts.Stat
+	facts.Stat = func(path string) (bool, bool) {
+		if m, ok := map[string]bool{"/home/u": true, "/home/u/.mozilla": true}[path]; ok {
+			return true, m
+		}
+		return base(path)
+	}
+	args, notes := BuildArgs(p, r, facts, l)
+	if indexOf(args, "--tmpfs", "/home/u") < 0 {
+		t.Errorf("Eltern-Sperre muss bleiben:\n%v", args)
+	}
+	if i := indexOf(args, "--tmpfs", "/home/u/.mozilla"); i >= 0 {
+		t.Errorf("redundante Kind-Sperre muss entfallen:\n%v", args)
+	}
+	if i := indexOf(args, "--remount-ro", "/home/u/.mozilla"); i >= 0 {
+		t.Errorf("redundantes Kind-remount-ro muss entfallen:\n%v", args)
+	}
+	if !strings.Contains(strings.Join(notes, "\n"), "entfällt") {
+		t.Errorf("Hinweis zur entfallenen Sperre fehlt: %v", notes)
+	}
+}
+
 func TestInitSpec(t *testing.T) {
 	p, r := basePolicy(), rt()
 	p.Limits = policy.Limits{MaxOpenFiles: 256, MaxFileSize: 1 << 20, CPUTime: time.Minute, MaxProcesses: 100}
