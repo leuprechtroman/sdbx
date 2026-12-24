@@ -126,6 +126,18 @@ func TestCLIFragmentIntegration(t *testing.T) {
 	}
 }
 
+// --deny-except landet im Fragment als Filesystem.DenyExcept (neben --deny).
+func TestCLIFragmentDenyExcept(t *testing.T) {
+	c := Common{Deny: multi{"/home"}, DenyExcept: multi{"/home/u/proj"}}
+	f, err := c.cliFragment("/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.Filesystem.Deny) != 1 || len(f.Filesystem.DenyExcept) != 1 || f.Filesystem.DenyExcept[0].Value != "/home/u/proj" {
+		t.Errorf("%+v", f.Filesystem)
+	}
+}
+
 func TestUsageAndUnknown(t *testing.T) {
 	env, _ := testEnv(t, "")
 	if code, out, _ := run(env, "--help"); code != 0 || !strings.Contains(out, "sdbx run") {

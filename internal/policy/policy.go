@@ -195,7 +195,8 @@ func (p *Policy) explicitWrite(path string) bool {
 	return false
 }
 
-func (p *Policy) underWrite(path string) bool {
+// UnderWrite meldet, ob path unter einem (expliziten) Schreibbereich liegt.
+func (p *Policy) UnderWrite(path string) bool {
 	for _, r := range p.Rules {
 		if r.Kind == KindWrite && r.Glob == "" && pathutil.IsUnder(path, r.Path) {
 			return true
@@ -368,6 +369,32 @@ func Compile(c *config.Config, ctx Context) (*Policy, error) {
 		}
 	}
 
+	// filesystem.deny_except: Pfade, die unter einer (konkreten) deny-Regel wieder
+	// zugänglich bleiben – z. B. /home sperren, aber ~/git/proj zugänglich lassen.
+	for _, it := range c.FSDenyExcept {
+		e, err := vars.Expand(it.Value, it.Origin.Dir)
+		var dropped *pathutil.ErrDropped
+		if errors.As(err, &dropped) {
+			p.warn("%s: filesystem.deny_except %q entfällt: %v", it.Origin, it.Value, err)
+			continue
+		}
+		if err != nil {
+			p.fail("%s: filesystem.deny_except: %v", it.Origin, err)
+			continue
+		}
+		r, _ := pathutil.Resolve(pathutil.Absolute(e, nz(it.Origin.Dir, wsRes)))
+		matched := false
+		for i := range p.Rules {
+			if p.Rules[i].Kind == KindDeny && p.Rules[i].Glob == "" && pathutil.IsUnder(r, p.Rules[i].Path) {
+				p.Rules[i].Except = append(p.Rules[i].Except, r)
+				matched = true
+			}
+		}
+		if !matched {
+			p.warn("%s: filesystem.deny_except: %s liegt unter keiner konkreten (nicht-Glob) deny-Regel und hat keine Wirkung", it.Origin, r)
+		}
+	}
+
 	// Geschützte Pfade abzüglich unprotect
 	unprotect := map[string]config.Origin{}
 	for _, it := range c.FSUnprotect {
@@ -421,7 +448,7 @@ func Compile(c *config.Config, ctx Context) (*Policy, error) {
 		pr := protect(full, "geschützt im Home")
 		// Fehlt ein PATH-Verzeichnis unter einem Schreibbereich, legt der Supervisor es vor dem
 		// Start an – sonst könnte die Sandbox es selbst anlegen und befüllen.
-		if pr != nil && !pr.Exists && slices.Contains(ProtectedHomeDirs, rel) && p.underWrite(pr.Path) {
+		if pr != nil && !pr.Exists && slices.Contains(ProtectedHomeDirs, rel) && p.UnderWrite(pr.Path) {
 			pr.Create, pr.IsDir = true, true
 		}
 	}
@@ -613,7 +640,18 @@ func (p *Policy) checkOverlaps() {
 			continue
 		}
 		for _, d := range p.Rules {
-			if d.Kind == KindDeny && d.Glob == "" && pathutil.IsUnder(w.Path, d.Path) {
+			if d.Kind != KindDeny || d.Glob != "" || !pathutil.IsUnder(w.Path, d.Path) {
+				continue
+			}
+			// Über eine except-Ausnahme wieder freigegeben?
+			excepted := false
+			for _, e := range d.Except {
+				if pathutil.IsUnder(w.Path, e) {
+					excepted = true
+					break
+				}
+			}
+			if !excepted {
 				p.warn("%s: filesystem.write %s liegt unter deny %s (%s) und bleibt gesperrt", w.Origin, w.Path, d.Path, d.Origin)
 			}
 		}

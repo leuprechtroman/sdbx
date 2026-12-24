@@ -207,6 +207,20 @@ func BuildArgs(p *policy.Policy, rt *backend.Runtime, f Facts, l Layout) ([]stri
 		}
 		return nil
 	}
+	// remountedRO sammelt Pfade, die bereits schreibgeschützt neu gemountet
+	// wurden. Ein weiterer Mount *unter* einem solchen Pfad ist redundant: der
+	// Eltern-tmpfs verbirgt ihn bereits, und bwrap scheitert, weil der Mountpunkt
+	// auf dem schreibgeschützten Eltern-FS nicht angelegt werden kann
+	// ("Can't mkdir … Read-only file system"). Solche Mounts entfallen.
+	var remountedRO []string
+	underRO := func(dst string) (string, bool) {
+		for _, b := range remountedRO {
+			if pathutil.IsUnder(dst, b) {
+				return b, true
+			}
+		}
+		return "", false
+	}
 	// Schreibbereiche
 	for _, r := range p.Rules {
 		if r.Kind != policy.KindWrite || r.Path == "/tmp" || r.Path == rt.SdbxTmp {
@@ -239,6 +253,13 @@ func BuildArgs(p *policy.Policy, rt *backend.Runtime, f Facts, l Layout) ([]stri
 			if in == "" {
 				continue
 			}
+			if b, ok := underRO(in); ok {
+				notes = append(notes, fmt.Sprintf("Sperre %s entfällt: liegt unter bereits gesperrtem %s", in, b))
+				if len(r.Except) > 0 {
+					notes = append(notes, fmt.Sprintf("Ausnahme %s entfällt: liegt unter gesperrtem %s", r.Label(), b))
+				}
+				continue
+			}
 			_, isDir := f.Stat(h)
 			if !isDir {
 				add("--ro-bind", "/dev/null", in)
@@ -247,28 +268,46 @@ func BuildArgs(p *policy.Policy, rt *backend.Runtime, f Facts, l Layout) ([]stri
 			add("--tmpfs", in)
 			for _, e := range r.Except {
 				if ok, _ := f.Stat(e); ok {
-					add("--ro-bind", e, inner(e))
-				}
-			}
-			add("--remount-ro", in)
-		}
-	}
-	// Socket-Maskierung (Spec 7.1)
-	for _, d := range f.MaskDirs {
-		if in := inner(d); in != "" {
-			add("--tmpfs", in)
-			for _, s := range p.Sockets {
-				if s.Path != "" && pathutil.IsUnder(s.Path, d) {
-					if ok, _ := f.Stat(s.Path); ok {
-						add("--bind", s.Path, inner(s.Path))
+					// Ein except, das unter einem Schreibbereich liegt, bleibt beschreibbar;
+					// sonst wäre er schreibgeschützt (und widerspräche der Policy).
+					if p.UnderWrite(e) {
+						add("--bind", e, inner(e))
+					} else {
+						add("--ro-bind", e, inner(e))
 					}
 				}
 			}
 			add("--remount-ro", in)
+			remountedRO = append(remountedRO, in)
 		}
+	}
+	// Socket-Maskierung (Spec 7.1)
+	for _, d := range f.MaskDirs {
+		in := inner(d)
+		if in == "" {
+			continue
+		}
+		if b, ok := underRO(in); ok {
+			notes = append(notes, fmt.Sprintf("Socket-Maske %s entfällt: liegt unter bereits gesperrtem %s", in, b))
+			continue
+		}
+		add("--tmpfs", in)
+		for _, s := range p.Sockets {
+			if s.Path != "" && pathutil.IsUnder(s.Path, d) {
+				if ok, _ := f.Stat(s.Path); ok {
+					add("--bind", s.Path, inner(s.Path))
+				}
+			}
+		}
+		add("--remount-ro", in)
+		remountedRO = append(remountedRO, in)
 	}
 	for _, s := range f.Sockets {
 		if in := inner(s); in != "" {
+			if b, ok := underRO(in); ok {
+				notes = append(notes, fmt.Sprintf("Socket %s entfällt: liegt unter bereits gesperrtem %s", in, b))
+				continue
+			}
 			add("--ro-bind", "/dev/null", in)
 		}
 	}
