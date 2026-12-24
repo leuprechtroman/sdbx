@@ -370,7 +370,7 @@ func Compile(c *config.Config, ctx Context) (*Policy, error) {
 	}
 
 	// filesystem.deny_except: Pfade, die unter einer (konkreten) deny-Regel wieder
-	// lesbar bleiben – z. B. /home sperren, aber ~/git/proj zugänglich lassen.
+	// zugänglich bleiben – z. B. /home sperren, aber ~/git/proj zugänglich lassen.
 	for _, it := range c.FSDenyExcept {
 		e, err := vars.Expand(it.Value, it.Origin.Dir)
 		var dropped *pathutil.ErrDropped
