@@ -151,6 +151,22 @@ func TestLandlockBackend(t *testing.T) {
 	expect(t, e.sh(`echo y > '`+outside+`/f' && echo DRAUSSEN`), "DRAUSSEN")
 }
 
+// Ein deny_except in einem Schreibbereich bleibt beschreibbar; ohne den Schreibbereich nur lesbar.
+// Genau der Clobber, den die --bind- (statt --ro-bind)-Reihenfolge verhindert (Spec 5.2).
+func TestWritableExcept(t *testing.T) {
+	e := newEnv(t, "")
+	secret := filepath.Join(e.home, "secret")
+	keep := filepath.Join(secret, "keep")
+	os.MkdirAll(keep, 0o755)
+	os.WriteFile(filepath.Join(keep, "f"), []byte("orig"), 0o644)
+	// Mit Schreibbereich bleibt das Loch beschreibbar.
+	e.config(fmt.Sprintf("version: 1\nfilesystem:\n  write: [%q]\n  deny: [%q]\n  deny_except: [%q]\n", e.home, secret, keep))
+	expect(t, e.sh(`echo BOESE > "$HOME/secret/keep/f"; cat "$HOME/secret/keep/f"`), "BOESE")
+	// Ohne Schreibbereich ist das Loch nur lesbar.
+	e.config(fmt.Sprintf("version: 1\nfilesystem:\n  deny: [%q]\n  deny_except: [%q]\n", secret, keep))
+	refuse(t, e.sh(`echo BOESE2 > "$HOME/secret/keep/f"; cat "$HOME/secret/keep/f"`), "BOESE2")
+}
+
 func TestLearnMode(t *testing.T) {
 	port := hostServer(t)
 	e := newEnv(t, "version: 1\nnetwork:\n  allow_private: true\n")
