@@ -81,6 +81,38 @@ func TestOrderingDenyAfterAllow(t *testing.T) {
 	}
 }
 
+// Ein except unter einem Schreibbereich darf beschreibbar sein (file-write*);
+// ein sonstiger except bleibt nur lesbar (file-read*).
+func TestWritableExcept(t *testing.T) {
+	o := config.Origin{Source: "test"}
+	p := &policy.Policy{
+		Platform:  "darwin",
+		Workspace: "/Users/r/proj",
+		FSDefault: "read",
+		Rules: []policy.Rule{
+			{Kind: policy.KindWrite, Path: "/Users/r/proj", Origin: o},
+			{Kind: policy.KindDeny, Path: "/Users/r/proj/data", Origin: o, Except: []string{"/Users/r/proj/data/keep"}},
+			{Kind: policy.KindDeny, Path: "/Users/r/.ssh", Origin: o, Except: []string{"/Users/r/.ssh/known_hosts"}},
+		},
+	}
+	prof, err := Generate(p, &backend.Runtime{ProxyPort: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	txt := prof.Text
+	// Schreibbereichsexcept (unter /Users/r/proj) bleibt beschreibbar.
+	if !strings.Contains(txt, `(allow file-read* file-write* (literal (param "E0")))`) {
+		t.Errorf("writbarer except muss file-write* erlauben:\n%s", txt)
+	}
+	// Nicht-beschreibbarer except (known_hosts) bleibt nur lesbar, kein file-write*.
+	if !strings.Contains(txt, `(allow file-read* (literal (param "E1")))`) {
+		t.Errorf("nicht-writbarer except darf nur file-read* erlauben:\n%s", txt)
+	}
+	if strings.Contains(txt, `(allow file-read* file-write* (literal (param "E1")))`) {
+		t.Errorf("nicht-writbarer except darf kein file-write* erlauben:\n%s", txt)
+	}
+}
+
 // Socket-Freigaben per Glob werden zu Regex-Regeln; Sperren einzelner Sockets stehen danach und gewinnen.
 func TestSocketGlob(t *testing.T) {
 	p := testPolicy()
