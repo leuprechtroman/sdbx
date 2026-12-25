@@ -17,6 +17,9 @@ type Runtime struct {
 	// Sockets, deren Verzeichnisse erreichbar sein sollen (z. B. Daemons in der Sandbox)
 	SocketAllowDirs []string
 
+	// Gebrückte Unix-Sockets: echter Pfad → Host-Weiterleitungs-Socket (Linux/bwrap)
+	BridgedSockets map[string]string
+
 	Argv []string
 	Env  []string
 }

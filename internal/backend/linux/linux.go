@@ -45,6 +45,11 @@ func HostFacts(p *policy.Policy, rt *backend.Runtime) Facts {
 				return true
 			}
 		}
+		for s := range rt.BridgedSockets {
+			if path == s || pathutil.IsUnder(path, s) {
+				return true
+			}
+		}
 		for _, d := range rt.SocketAllowDirs {
 			if pathutil.IsUnder(path, d) {
 				return true
@@ -149,6 +154,16 @@ func visible(p *policy.Policy, rt *backend.Runtime, host string) bool {
 		}
 	}
 	return false
+}
+
+// BridgeSockets legt für jeden gebrückten Pfad den Pfad des Host-Weiterleitungs-Sockets fest.
+// Der Listener läuft im Supervisor; dieser Pfad wird per --bind aufs Zielpfad gesetzt.
+func BridgeSockets(p *policy.Policy, rt *backend.Runtime) map[string]string {
+	m := map[string]string{}
+	for i, s := range p.SocketsBridge {
+		m[s] = filepath.Join(rt.RunDir, "net", fmt.Sprintf("bridge-%d.sock", i))
+	}
+	return m
 }
 
 // BuildArgs erzeugt die bwrap-Argumente.
@@ -274,6 +289,21 @@ func BuildArgs(p *policy.Policy, rt *backend.Runtime, f Facts, l Layout) ([]stri
 	}
 	if len(f.Sockets) > 0 {
 		notes = append(notes, fmt.Sprintf("%d Unix-Sockets maskiert", len(f.Sockets)))
+	}
+	// Gebrückte Sockets (Spec 7.1): über eine Host-Weiterleitung erreichbar, ohne Gruppen-Check.
+	// Der Relay-Listener läuft im Supervisor (mit echten Gruppen); bwrap bindet ihn aufs Zielpfad.
+	if len(rt.BridgedSockets) > 0 {
+		keys := make([]string, 0, len(rt.BridgedSockets))
+		for s := range rt.BridgedSockets {
+			keys = append(keys, s)
+		}
+		sort.Strings(keys)
+		for _, s := range keys {
+			if in := inner(s); in != "" {
+				add("--bind", rt.BridgedSockets[s], in)
+			}
+		}
+		notes = append(notes, fmt.Sprintf("%d Sockets über Bridge freigegeben", len(rt.BridgedSockets)))
 	}
 	// sdbx-Laufzeit (schreibgeschützt)
 	add("--ro-bind", l.RunDirHost, l.RunDirInner)

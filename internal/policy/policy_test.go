@@ -223,6 +223,24 @@ func TestSocketsAllow(t *testing.T) {
 	}
 }
 
+// sockets.bridge: konkrete Pfade zur Host-Weiterleitung; relative Pfade zum Konfigurationsverzeichnis, Globs verweigert.
+func TestSocketsBridge(t *testing.T) {
+	e := setup(t)
+	p := compile(t, e, "version: 1\nsockets:\n  bridge: [./dev.sock, /run/user/1000/agent.sock, \"~/run/*/ctl.sock\"]\n")
+	want := []string{filepath.Join(e.ws, "dev.sock"), "/run/user/1000/agent.sock"}
+	if len(p.SocketsBridge) != len(want) {
+		t.Fatalf("SocketsBridge: %v", p.SocketsBridge)
+	}
+	for i, w := range want {
+		if p.SocketsBridge[i] != w {
+			t.Errorf("Bridge %d: %q, erwartet %q", i, p.SocketsBridge[i], w)
+		}
+	}
+	if !hasIssue(p, "sockets.bridge: Globs werden nicht unterstützt") {
+		t.Errorf("Glob nicht verweigert: %v", p.Issues)
+	}
+}
+
 // linux.devices: nur Geräte unter /dev, auch nach Auflösen von ".." und Symlinks; jede Freigabe mit Warnung.
 func TestLinuxDevices(t *testing.T) {
 	e := setup(t)

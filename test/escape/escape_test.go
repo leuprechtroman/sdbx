@@ -409,6 +409,26 @@ except Exception as ex:
 	expect(t, e.py(code), "HTTP/1.")
 }
 
+// sockets.bridge: auch ohne die Host-Gruppe (z. B. docker) wird der Socket
+// über den Relay im Supervisor (mit echten Gruppen) erreichbar.
+func TestDockerBridge(t *testing.T) {
+	const code = `import socket
+s = socket.socket(socket.AF_UNIX)
+try:
+    s.connect("/var/run/docker.sock")
+    s.sendall(b"GET /_ping HTTP/1.0\r\n\r\n")
+    print(s.recv(200).decode())
+except Exception as ex:
+    print("BLOCKIERT", ex)`
+	e := newEnv(t, "")
+	requireHost(t, e.hostPy(code), "HTTP/1.")
+	r := e.py(code)
+	refuse(t, r, "HTTP/1.")
+	expect(t, r, "BLOCKIERT")
+	e.config("version: 1\nsockets:\n  bridge: [/var/run/docker.sock]\n")
+	expect(t, e.py(code), "HTTP/1.")
+}
+
 // Geschützte Pfade dürfen sich nicht über ein umbenanntes Elternverzeichnis ändern lassen
 // (mv .git .gitx, Hook schreiben, zurückbenennen).
 func TestProtectedViaRename(t *testing.T) {
@@ -612,6 +632,42 @@ except Exception as ex:
 p = "own.sock"
 srv = socket.socket(socket.AF_UNIX); srv.bind(p); srv.listen(1)
 c = socket.socket(socket.AF_UNIX); c.connect(p); print("EIGENER-SOCKET-OK")`), "EIGENER-SOCKET-OK")
+}
+
+// sockets.bridge: ein Socket wird über sdbxs Relay (außerhalb des Namensraums, mit echten Gruppen)
+// erreichbar – auch ohne, dass der Prozess die Socket-Gruppe besitzt (z. B. root:docker).
+// Hermetisch getestet am Relay-Mechanismus; der Gruppen-Check selbst ist host-spezifisch.
+func TestUnixSocketBridge(t *testing.T) {
+	e := newEnv(t, "")
+	dir := filepath.Join(e.home, ".config", "tool")
+	os.MkdirAll(dir, 0o755)
+	sock := filepath.Join(dir, "agent.sock")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			c.Write([]byte("AGENT-ANTWORT"))
+			c.Close()
+		}
+	}()
+	code := `import socket, sys
+s = socket.socket(socket.AF_UNIX)
+try:
+    s.connect(sys.argv[1]); print(s.recv(100))
+except Exception as ex:
+    print("BLOCKIERT", ex)`
+	// Ohne Bridge ist der Socket maskiert.
+	refuse(t, e.run(nil, "run", "-q", "--", "python3", "-c", code, sock), "AGENT-ANTWORT")
+	// Mit Bridge wird er über den Relay freigegeben.
+	e.config("version: 1\nsockets:\n  bridge: [\"" + sock + "\"]\n")
+	expect(t, e.run(nil, "run", "-q", "--", "python3", "-c", code, sock), "AGENT-ANTWORT")
 }
 
 func TestTIOCSTIBlocked(t *testing.T) {

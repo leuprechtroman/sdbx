@@ -203,7 +203,8 @@ func (n *Network) UnmarshalYAML(node *yaml.Node) error {
 }
 
 type Sockets struct {
-	Allow List `yaml:"allow"`
+	Allow  List `yaml:"allow"`
+	Bridge List `yaml:"bridge"`
 }
 
 type Env struct {

@@ -123,7 +123,8 @@ type Config struct {
 	NetLocal        []int
 	NetSSH          bool
 
-	SocketsAllow List
+	SocketsAllow  List
+	SocketsBridge List
 
 	EnvMode        string
 	EnvPassthrough List
@@ -270,6 +271,7 @@ func (c *Config) Apply(fr Fragment) {
 	}
 	if s := f.Sockets; s != nil {
 		c.SocketsAllow = append(c.SocketsAllow, s.Allow...)
+		c.SocketsBridge = append(c.SocketsBridge, s.Bridge...)
 	}
 	if e := f.Env; e != nil {
 		setStr(c, "env.mode", &c.EnvMode, e.Mode, src)
