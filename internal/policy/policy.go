@@ -142,10 +142,11 @@ type Policy struct {
 	FSDefault string
 	Rules     []Rule
 
-	Net        NetPolicy
-	Sockets    []SocketRule
-	SocketDeny []string // literale Sperren (z. B. Daemons außerhalb)
-	Env        EnvPolicy
+	Net           NetPolicy
+	Sockets       []SocketRule
+	SocketDeny    []string // literale Sperren (z. B. Daemons außerhalb)
+	SocketsBridge []string // gebrückte Unix-Sockets (Host-Weiterleitung, ohne Gruppen-Check)
+	Env           EnvPolicy
 
 	IsolatePids bool
 	AllowPtrace bool
@@ -475,6 +476,25 @@ func Compile(c *config.Config, ctx Context) (*Policy, error) {
 		}
 		r, _ := pathutil.Resolve(a)
 		p.Sockets = append(p.Sockets, SocketRule{Path: r, Origin: it.Origin})
+	}
+	// Gebrückte Sockets: konkrete Pfade, die sdbx von außen weiterleitet (ohne Gruppen-Check).
+	// Globs gehen nicht – eine Weiterleitung braucht einen exakten Zielpfad.
+	for _, it := range c.SocketsBridge {
+		e, err := vars.Expand(it.Value, it.Origin.Dir)
+		if err != nil {
+			p.fail("%s: sockets.bridge: %v", it.Origin, err)
+			continue
+		}
+		a := pathutil.Absolute(e, nz(it.Origin.Dir, wsRes))
+		if pathutil.HasGlob(a) {
+			p.fail("%s: sockets.bridge: Globs werden nicht unterstützt", it.Origin)
+			continue
+		}
+		r, _ := pathutil.Resolve(a)
+		p.SocketsBridge = append(p.SocketsBridge, r)
+	}
+	if ctx.Platform == "darwin" && len(c.SocketsBridge) > 0 {
+		p.warn("sockets.bridge wird unter macOS nicht unterstützt – die Sockets bleiben maskiert")
 	}
 	for _, s := range ctx.SocketDeny {
 		r, _ := pathutil.Resolve(s)

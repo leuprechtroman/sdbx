@@ -173,6 +173,18 @@ func Run(o Options) (int, error) {
 			rt.LocalSockets[port] = sock
 		}
 	}
+	// Gebrückte Sockets (Linux): sdbx leitet sie von außen weiter, ohne Gruppen-Check.
+	if bwrapMode && len(p.SocketsBridge) > 0 {
+		rt.BridgedSockets = linux.BridgeSockets(p, rt)
+		for s, sock := range rt.BridgedSockets {
+			l, err := net.Listen("unix", sock)
+			if err != nil {
+				return ExitSetup, &SetupError{err}
+			}
+			defer l.Close()
+			go bridge.Relay(l, "unix:"+s)
+		}
+	}
 
 	// Umgebung
 	innerTmp, innerExe := p.SdbxTmp, o.Exe

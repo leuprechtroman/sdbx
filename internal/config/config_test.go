@@ -44,6 +44,7 @@ network:
   ssh: true
 sockets:
   allow: [/tmp/my.sock]
+  bridge: [/var/run/docker.sock]
 env:
   mode: allowlist
   passthrough: [GOPATH, "LC_*"]
@@ -94,6 +95,9 @@ degraded: true
 	}
 	if f.Integrations.Clausona.Profiles.Kind != "list" || len(f.Integrations.Clausona.Profiles.List) != 2 {
 		t.Fatalf("Profile falsch: %+v", f.Integrations.Clausona.Profiles)
+	}
+	if len(f.Sockets.Bridge) != 1 || f.Sockets.Bridge[0].Value != "/var/run/docker.sock" {
+		t.Fatalf("Sockets.Bridge falsch: %+v", f.Sockets.Bridge)
 	}
 }
 

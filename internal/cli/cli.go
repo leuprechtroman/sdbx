@@ -309,6 +309,7 @@ func cmdPolicy(b *Built, format string, env Env, s IO) int {
 		}
 	case "bwrap":
 		l := linux.NewLayout(p, rt)
+		rt.BridgedSockets = linux.BridgeSockets(p, rt)
 		args, _ := linux.BuildArgs(p, rt, linux.HostFacts(p, rt), l)
 		fmt.Fprintln(s.Out, "bwrap "+strings.Join(args, " "))
 		spec, _ := json.MarshalIndent(linux.BuildInitSpec(p, rt, l, p.Linux.Backend == "landlock", b.Caps.Cgroup), "", "  ")

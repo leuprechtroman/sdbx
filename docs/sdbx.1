@@ -486,6 +486,13 @@ No protection against kernel exploits or side channels.
 .It
 Exfiltration through explicitly allowed domains remains possible.
 .It
+.Ic sockets.bridge
+Pq Linux ,
+relays a named Unix socket through
+.Nm
+outside the namespace, bypassing the host group check;
+a docker socket means the sandboxed process can run containers.
+.It
 On Linux, globs, socket masking and protected paths only apply to paths
 that exist at start.
 If protected paths are created inside the sandbox,

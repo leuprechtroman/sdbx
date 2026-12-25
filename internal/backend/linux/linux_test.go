@@ -40,6 +40,46 @@ func TestHostFactsKnownSocketFiles(t *testing.T) {
 	}
 }
 
+// Ein gebrückter Socket wird per --bind vom Relay freigegeben, nicht per /dev/null maskiert.
+func TestBuildArgsBridge(t *testing.T) {
+	p, r := basePolicy(), rt()
+	p.SocketsBridge = []string{"/var/run/docker.sock"}
+	r.BridgedSockets = BridgeSockets(p, r)
+	args, notes := BuildArgs(p, r, fakeFacts(), NewLayout(p, r))
+	want := []string{"--bind", filepath.Join(r.RunDir, "net", "bridge-0.sock"), "/var/run/docker.sock"}
+	if indexOf(args, want...) < 0 {
+		t.Errorf("Bridge-Bind fehlt: %v", args)
+	}
+	if indexOf(args, "--ro-bind", "/dev/null", "/var/run/docker.sock") >= 0 {
+		t.Error("gebrückter Socket wurde maskiert statt gebindet")
+	}
+	if !strings.Contains(strings.Join(notes, "\n"), "Bridge freigegeben") {
+		t.Errorf("Bridge-Notiz fehlt: %v", notes)
+	}
+}
+
+// Ein gebrückter Socket (auch ein bekannter Ort) darf nicht in Sockets/MaskDirs landen.
+func TestHostFactsBridgeExcluded(t *testing.T) {
+	home, err := os.MkdirTemp("/tmp", "h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(home)
+	home, _ = filepath.EvalSymlinks(home)
+	l, err := net.Listen("unix", filepath.Join(home, ".colima"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	sock := filepath.Join(home, ".colima")
+	p := &policy.Policy{Platform: "linux", Workspace: filepath.Join(home, "proj"), Home: home, UID: os.Getuid(), PrivateTmp: true}
+	rt := &backend.Runtime{SdbxTmp: filepath.Join(home, "tmp"), BridgedSockets: map[string]string{sock: "/tmp/x/bridge-0.sock"}}
+	f := HostFacts(p, rt)
+	if strings.Contains(strings.Join(f.Sockets, "\n")+"\n", sock+"\n") || strings.Contains(strings.Join(f.MaskDirs, "\n")+"\n", sock+"\n") {
+		t.Errorf("gebrückter Socket %s wurde maskiert: Sockets=%v MaskDirs=%v", sock, f.Sockets, f.MaskDirs)
+	}
+}
+
 func basePolicy() *policy.Policy {
 	o := config.Origin{Source: "test"}
 	return &policy.Policy{

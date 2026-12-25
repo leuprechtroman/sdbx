@@ -31,7 +31,7 @@ With the secure defaults:
 - **Workspace** writable, rest of the filesystem readable
 - **Secrets** blocked (`~/.ssh`, `~/.aws`, cloud credentials, browser profiles, shell histories …)
 - **Network** only through the built-in proxy, to allowed domains
-- **Unix sockets** of other services masked (Docker, D-Bus, agents …)
+- **Unix sockets** of other services masked (Docker, D-Bus, agents …); `sockets.bridge` relays a named socket through sdbx (opt-in, Linux)
 - **Environment variables** filtered (no tokens / `SSH_AUTH_SOCK` / `LD_PRELOAD` by default)
 - **Persistence** blocked: Git hooks, shell rc files, autostart, `~/bin`, `~/.local/bin`, editor tasks, `~/.config/sdbx/`
 
@@ -174,5 +174,6 @@ In short (details in spec §10.5):
 - No protection against kernel exploits or side channels
 - Exfiltration through explicitly allowed domains remains possible
 - On Linux, globs and socket masking only apply to paths that exist at start; new sockets created outside afterwards are a residual risk
+- `sockets.bridge` (Linux) exposes a socket by relaying it through sdbx, bypassing the host group check — a docker socket lets the sandboxed process run containers
 - Repositories created during a run are reported; their Git config can still be modified before the next run (hooks are blocked by regex on macOS)
 - The macOS keychain can only be allowed as a whole
