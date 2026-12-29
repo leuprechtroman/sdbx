@@ -195,14 +195,60 @@ func (p *Policy) explicitWrite(path string) bool {
 	return false
 }
 
-// UnderWrite meldet, ob path unter einem (expliziten) Schreibbereich liegt.
-func (p *Policy) UnderWrite(path string) bool {
+func (p *Policy) underWrite(path string) bool {
 	for _, r := range p.Rules {
 		if r.Kind == KindWrite && r.Glob == "" && pathutil.IsUnder(path, r.Path) {
 			return true
 		}
 	}
 	return false
+}
+
+// covers meldet, ob path oder eines seiner Elternverzeichnisse unter die Regel fällt.
+func (r Rule) covers(path string) bool {
+	if r.Glob == "" {
+		return pathutil.IsUnder(path, r.Path)
+	}
+	for a := path; ; a = filepath.Dir(a) {
+		if pathutil.Match(r.Glob, a) {
+			return true
+		}
+		if a == filepath.Dir(a) {
+			return false
+		}
+	}
+}
+
+// Writable meldet, ob path in einem Schreibbereich liegt und nicht schreibgeschützt ist.
+// Sperren bleiben unberücksichtigt (siehe Denied).
+func (p *Policy) Writable(path string) bool {
+	w := false
+	for _, r := range p.Rules {
+		switch r.Kind {
+		case KindWrite:
+			w = w || r.covers(path)
+		case KindReadonly, KindProtected:
+			if r.covers(path) {
+				return false
+			}
+		}
+	}
+	return w
+}
+
+// Denied meldet, ob eine Sperre für path gilt, die ihn nicht ausnimmt.
+func (p *Policy) Denied(path string) bool {
+	for _, r := range p.Rules {
+		if r.Kind == KindDeny && r.covers(path) && !r.excepts(path) {
+			return true
+		}
+	}
+	return false
+}
+
+// excepts meldet, ob path in einer Ausnahme der Regel liegt.
+func (r Rule) excepts(path string) bool {
+	return slices.ContainsFunc(r.Except, func(e string) bool { return pathutil.IsUnder(path, e) })
 }
 
 func (p *Policy) fail(format string, a ...any) {
@@ -371,6 +417,11 @@ func Compile(c *config.Config, ctx Context) (*Policy, error) {
 
 	// filesystem.deny_except: Pfade, die unter einer (konkreten) deny-Regel wieder
 	// zugänglich bleiben – z. B. /home sperren, aber ~/git/proj zugänglich lassen.
+	// Die Ausnahme gilt nur für Sperren, unter denen sie liegt: Sperren und Schreibschutz
+	// innerhalb der Ausnahme (~/.ssh, .git/hooks …) bleiben in Kraft.
+	if len(c.FSDenyExcept) > 0 && ctx.Platform == "linux" && c.LinuxBackend == "landlock" {
+		p.warn("filesystem.deny_except hat mit linux.backend: landlock keine Wirkung – die Pfade bleiben gesperrt")
+	}
 	for _, it := range c.FSDenyExcept {
 		e, err := vars.Expand(it.Value, it.Origin.Dir)
 		var dropped *pathutil.ErrDropped
@@ -382,13 +433,19 @@ func Compile(c *config.Config, ctx Context) (*Policy, error) {
 			p.fail("%s: filesystem.deny_except: %v", it.Origin, err)
 			continue
 		}
-		r, _ := pathutil.Resolve(pathutil.Absolute(e, nz(it.Origin.Dir, wsRes)))
+		r, ex := pathutil.Resolve(pathutil.Absolute(e, nz(it.Origin.Dir, wsRes)))
 		matched := false
 		for i := range p.Rules {
 			if p.Rules[i].Kind == KindDeny && p.Rules[i].Glob == "" && pathutil.IsUnder(r, p.Rules[i].Path) {
 				p.Rules[i].Except = append(p.Rules[i].Except, r)
 				matched = true
+				if p.Rules[i].Origin == builtin {
+					p.warn("%s: filesystem.deny_except: %s hebt die eingebaute Sperre für %s auf", it.Origin, r, p.Rules[i].Path)
+				}
 			}
+		}
+		if matched && !ex && ctx.Platform == "linux" {
+			p.warn("%s: filesystem.deny_except: %s existiert nicht und bleibt gesperrt", it.Origin, r)
 		}
 		if !matched {
 			p.warn("%s: filesystem.deny_except: %s liegt unter keiner konkreten (nicht-Glob) deny-Regel und hat keine Wirkung", it.Origin, r)
@@ -448,7 +505,7 @@ func Compile(c *config.Config, ctx Context) (*Policy, error) {
 		pr := protect(full, "geschützt im Home")
 		// Fehlt ein PATH-Verzeichnis unter einem Schreibbereich, legt der Supervisor es vor dem
 		// Start an – sonst könnte die Sandbox es selbst anlegen und befüllen.
-		if pr != nil && !pr.Exists && slices.Contains(ProtectedHomeDirs, rel) && p.UnderWrite(pr.Path) {
+		if pr != nil && !pr.Exists && slices.Contains(ProtectedHomeDirs, rel) && p.underWrite(pr.Path) {
 			pr.Create, pr.IsDir = true, true
 		}
 	}
@@ -644,14 +701,7 @@ func (p *Policy) checkOverlaps() {
 				continue
 			}
 			// Über eine except-Ausnahme wieder freigegeben?
-			excepted := false
-			for _, e := range d.Except {
-				if pathutil.IsUnder(w.Path, e) {
-					excepted = true
-					break
-				}
-			}
-			if !excepted {
+			if !d.excepts(w.Path) {
 				p.warn("%s: filesystem.write %s liegt unter deny %s (%s) und bleibt gesperrt", w.Origin, w.Path, d.Path, d.Origin)
 			}
 		}
@@ -721,13 +771,7 @@ func (p *Policy) Evaluate(path string) Decision {
 		effect := ""
 		switch rule.Kind {
 		case KindDeny:
-			excepted := false
-			for _, e := range rule.Except {
-				if pathutil.IsUnder(r, e) {
-					excepted = true
-				}
-			}
-			if excepted {
+			if rule.excepts(r) {
 				effect = "Ausnahme: lesbar"
 				if read == nil {
 					read = &p.Rules[i]

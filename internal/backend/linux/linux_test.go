@@ -257,6 +257,103 @@ func TestBuildArgsSubsumedDenyKeepsExceptNote(t *testing.T) {
 	}
 }
 
+// Schreibschutz und Sperren innerhalb einer Ausnahme müssen nach ihr eingehängt werden,
+// unabhängig von der Reihenfolge der Regeln.
+func TestBuildArgsExceptKeepsProtection(t *testing.T) {
+	o := config.Origin{Source: "test"}
+	home := map[string]bool{"/home": true, "/home/u": true}
+	build := func(t *testing.T, mod func(*policy.Policy, *Facts)) []string {
+		t.Helper()
+		p, r, f := basePolicy(), rt(), fakeFacts()
+		base := f.Stat
+		f.Stat = func(q string) (bool, bool) {
+			if home[q] {
+				return true, true
+			}
+			return base(q)
+		}
+		mod(p, &f)
+		args, _ := BuildArgs(p, r, f, NewLayout(p, r))
+		return args
+	}
+	after := func(t *testing.T, args []string, first, then []string) {
+		t.Helper()
+		i := lastIndexOf(args, first...)
+		if i < 0 || lastIndexOf(args, then...) < i {
+			t.Errorf("%v muss nach %v kommen:\n%v", then, first, args)
+		}
+	}
+	bind := func(op, path string) []string { return []string{op, path, path} }
+
+	t.Run("Projekt", func(t *testing.T) {
+		args := build(t, func(p *policy.Policy, _ *Facts) {
+			p.Rules = append(p.Rules, policy.Rule{Kind: policy.KindDeny, Path: "/home", Except: []string{"/home/u/proj"}, Origin: o})
+		})
+		after(t, args, []string{"--tmpfs", "/home"}, bind("--bind", "/home/u/proj"))
+		after(t, args, bind("--bind", "/home/u/proj"), bind("--ro-bind", "/home/u/proj/.git/hooks"))
+		after(t, args, bind("--bind", "/home/u/proj"), []string{"--ro-bind", "/dev/null", "/home/u/proj/a/.env"})
+		if indexOf(args, "--tmpfs", "/home/u/.ssh") >= 0 {
+			t.Errorf("verdeckte Sperre muss entfallen:\n%v", args)
+		}
+	})
+	t.Run("Home", func(t *testing.T) {
+		args := build(t, func(p *policy.Policy, _ *Facts) {
+			p.Rules = append(p.Rules, policy.Rule{Kind: policy.KindDeny, Path: "/home", Except: []string{"/home/u/proj", "/home/u"}, Origin: o})
+		})
+		hole := bind("--ro-bind", "/home/u")
+		after(t, args, []string{"--tmpfs", "/home"}, hole)
+		after(t, args, hole, bind("--bind", "/home/u/proj")) // Workspace bleibt beschreibbar
+		after(t, args, bind("--bind", "/home/u/proj"), bind("--ro-bind", "/home/u/proj/.git/hooks"))
+		after(t, args, hole, []string{"--tmpfs", "/home/u/.ssh"})
+		after(t, args, hole, []string{"--ro-bind", "/dev/null", "/home/u/.netrc"})
+		after(t, args, hole, []string{"--ro-bind", "/dev/null", "/home/u/.docker/run/docker.sock"})
+	})
+	t.Run("schreibgeschützt", func(t *testing.T) {
+		args := build(t, func(p *policy.Policy, _ *Facts) {
+			p.Rules = append(p.Rules, policy.Rule{Kind: policy.KindDeny, Path: "/home", Except: []string{"/home/u/proj/.git/hooks"}, Origin: o})
+		})
+		if indexOf(args, bind("--bind", "/home/u/proj/.git/hooks")...) >= 0 {
+			t.Errorf("geschützte Ausnahme darf nicht beschreibbar sein:\n%v", args)
+		}
+	})
+	t.Run("andere Sperre", func(t *testing.T) {
+		args := build(t, func(p *policy.Policy, _ *Facts) {
+			p.Rules = append(p.Rules, policy.Rule{Kind: policy.KindDeny, Path: "/home/u/.ssh", Origin: o})
+		})
+		if indexOf(args, bind("--ro-bind", "/home/u/.ssh/known_hosts")...) >= 0 {
+			t.Errorf("eine Sperre ohne Ausnahme gewinnt:\n%v", args)
+		}
+	})
+	t.Run("Sperre selbst ausgenommen", func(t *testing.T) {
+		args := build(t, func(p *policy.Policy, _ *Facts) {
+			for i := range p.Rules {
+				if p.Rules[i].Path == "/home/u/.netrc" || p.Rules[i].Path == "/home/u/.ssh" {
+					p.Rules[i].Except = []string{p.Rules[i].Path}
+				}
+			}
+		})
+		if indexOf(args, "--ro-bind", "/dev/null", "/home/u/.netrc") >= 0 || indexOf(args, "--tmpfs", "/home/u/.ssh") >= 0 {
+			t.Errorf("Sperre bleibt trotz Ausnahme:\n%v", args)
+		}
+	})
+	t.Run("Socket in gesperrtem Verzeichnis", func(t *testing.T) {
+		args := build(t, func(p *policy.Policy, _ *Facts) {
+			p.Rules = append(p.Rules, policy.Rule{Kind: policy.KindDeny, Path: "/run/user/1000", Origin: o})
+		})
+		after(t, args, []string{"--tmpfs", "/run/user/1000"}, bind("--bind", "/run/user/1000/allowed.sock"))
+	})
+}
+
+func lastIndexOf(a []string, seq ...string) int {
+	last := -1
+	for i := range a {
+		if indexOf(a[i:], seq...) == 0 {
+			last = i
+		}
+	}
+	return last
+}
+
 func TestInitSpec(t *testing.T) {
 	p, r := basePolicy(), rt()
 	p.Limits = policy.Limits{MaxOpenFiles: 256, MaxFileSize: 1 << 20, CPUTime: time.Minute, MaxProcesses: 100}

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -151,6 +152,93 @@ func visible(p *policy.Policy, rt *backend.Runtime, host string) bool {
 	return false
 }
 
+// mask ist ein Pfad, der in der Sandbox verdeckt wird.
+type mask struct {
+	what    string // Bezeichnung für Hinweise
+	in      string // Pfad in der Sandbox
+	dir     bool
+	except  []string // Ausnahmen (Host-Pfade)
+	sockets []string // freigegebene Sockets darin (Host-Pfade)
+}
+
+// region ist ein verdecktes Verzeichnis mit den darin wieder eingehängten Pfaden (aus Sicht der Sandbox).
+type region struct {
+	path  string
+	holes []string
+}
+
+// hiddenBy liefert das Verzeichnis, das in verdeckt, oder "", wenn in sichtbar ist.
+func hiddenBy(regions []region, in string) string {
+	for _, r := range regions {
+		if pathutil.IsUnder(in, r.path) && !slices.ContainsFunc(r.holes, func(h string) bool { return pathutil.IsUnder(in, h) }) {
+			return r.path
+		}
+	}
+	return ""
+}
+
+// collectMasks sammelt Sperren, Socket-Verzeichnisse und Sockets, sortiert mit Eltern vor Kindern.
+func collectMasks(p *policy.Policy, f Facts, inner func(string) string, expand func(policy.Rule) []string) []mask {
+	var ms []mask
+	for _, r := range p.Rules {
+		if r.Kind != policy.KindDeny {
+			continue
+		}
+		for _, h := range expand(r) {
+			if in := inner(h); in != "" {
+				_, isDir := f.Stat(h)
+				ms = append(ms, mask{what: "Sperre", in: in, dir: isDir, except: r.Except})
+			}
+		}
+	}
+	for _, d := range f.MaskDirs {
+		in := inner(d)
+		if in == "" {
+			continue
+		}
+		var socks []string
+		for _, s := range p.Sockets {
+			if s.Path != "" && pathutil.IsUnder(s.Path, d) {
+				if ok, _ := f.Stat(s.Path); ok {
+					socks = append(socks, s.Path)
+				}
+			}
+		}
+		// Ist das Verzeichnis selbst schon gesperrt (~/.gnupg), bleiben freigegebene Sockets darin erreichbar.
+		if i := slices.IndexFunc(ms, func(m mask) bool { return m.dir && m.in == in }); i >= 0 {
+			ms[i].sockets = socks
+			continue
+		}
+		ms = append(ms, mask{what: "Socket-Maske", in: in, dir: true, sockets: socks})
+	}
+	for _, s := range f.Sockets {
+		if in := inner(s); in != "" {
+			ms = append(ms, mask{what: "Socket", in: in})
+		}
+	}
+	sort.SliceStable(ms, func(i, j int) bool { return ms[i].in < ms[j].in })
+	return ms
+}
+
+// openHoles liefert die wirksamen Ausnahmen: vorhanden, sichtbar, von keiner anderen Sperre erfasst
+// und nicht schon in einer anderen Ausnahme enthalten.
+func openHoles(p *policy.Policy, f Facts, inner func(string) string, except []string) []string {
+	var ok []string
+	for _, e := range except {
+		if ex, _ := f.Stat(e); ex && inner(e) != "" && !p.Denied(e) {
+			ok = append(ok, e)
+		}
+	}
+	sort.Strings(ok)
+	var out []string
+	for _, e := range ok {
+		if !slices.ContainsFunc(out, func(o string) bool { return pathutil.IsUnder(e, o) }) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 // BuildArgs erzeugt die bwrap-Argumente.
 func BuildArgs(p *policy.Policy, rt *backend.Runtime, f Facts, l Layout) ([]string, []string) {
 	var a, notes []string
@@ -207,21 +295,8 @@ func BuildArgs(p *policy.Policy, rt *backend.Runtime, f Facts, l Layout) ([]stri
 		}
 		return nil
 	}
-	// remountedRO sammelt Pfade, die bereits schreibgeschützt neu gemountet
-	// wurden. Ein weiterer Mount *unter* einem solchen Pfad ist redundant: der
-	// Eltern-tmpfs verbirgt ihn bereits, und bwrap scheitert, weil der Mountpunkt
-	// auf dem schreibgeschützten Eltern-FS nicht angelegt werden kann
-	// ("Can't mkdir … Read-only file system"). Solche Mounts entfallen.
-	var remountedRO []string
-	underRO := func(dst string) (string, bool) {
-		for _, b := range remountedRO {
-			if pathutil.IsUnder(dst, b) {
-				return b, true
-			}
-		}
-		return "", false
-	}
 	// Schreibbereiche
+	var writes, readonly []string
 	for _, r := range p.Rules {
 		if r.Kind != policy.KindWrite || r.Path == "/tmp" || r.Path == rt.SdbxTmp {
 			continue
@@ -229,6 +304,7 @@ func BuildArgs(p *policy.Policy, rt *backend.Runtime, f Facts, l Layout) ([]stri
 		for _, h := range expand(r) {
 			if in := inner(h); in != "" {
 				add("--bind", h, in)
+				writes = append(writes, h)
 			}
 		}
 	}
@@ -240,76 +316,63 @@ func BuildArgs(p *policy.Policy, rt *backend.Runtime, f Facts, l Layout) ([]stri
 		for _, h := range expand(r) {
 			if in := inner(h); in != "" {
 				add("--ro-bind", h, in)
+				readonly = append(readonly, h)
 			}
 		}
 	}
-	// Sperren
-	for _, r := range p.Rules {
-		if r.Kind != policy.KindDeny {
-			continue
+	// bindHole hängt eine Ausnahme über dem tmpfs der Sperre wieder ein. Der Bind verdeckt alles, was
+	// darunter schon eingehängt war; Schreibbereiche und Schreibschutz darin müssen deshalb erneut folgen.
+	bindHole := func(e string) {
+		if p.Writable(e) {
+			add("--bind", e, inner(e))
+		} else {
+			add("--ro-bind", e, inner(e))
+			for _, h := range writes {
+				if h != e && pathutil.IsUnder(h, e) && p.Writable(h) {
+					add("--bind", h, inner(h))
+				}
+			}
 		}
-		for _, h := range expand(r) {
-			in := inner(h)
-			if in == "" {
-				continue
+		for _, h := range readonly {
+			if h != e && pathutil.IsUnder(h, e) {
+				add("--ro-bind", h, inner(h))
 			}
-			if b, ok := underRO(in); ok {
-				notes = append(notes, fmt.Sprintf("Sperre %s entfällt: liegt unter bereits gesperrtem %s", in, b))
-				if len(r.Except) > 0 {
-					notes = append(notes, fmt.Sprintf("Ausnahme %s entfällt: liegt unter gesperrtem %s", r.Label(), b))
-				}
-				continue
-			}
-			_, isDir := f.Stat(h)
-			if !isDir {
-				add("--ro-bind", "/dev/null", in)
-				continue
-			}
-			add("--tmpfs", in)
-			for _, e := range r.Except {
-				if ok, _ := f.Stat(e); ok {
-					// Ein except, das unter einem Schreibbereich liegt, bleibt beschreibbar;
-					// sonst wäre er schreibgeschützt (und widerspräche der Policy).
-					if p.UnderWrite(e) {
-						add("--bind", e, inner(e))
-					} else {
-						add("--ro-bind", e, inner(e))
-					}
-				}
-			}
-			add("--remount-ro", in)
-			remountedRO = append(remountedRO, in)
 		}
 	}
-	// Socket-Maskierung (Spec 7.1)
-	for _, d := range f.MaskDirs {
-		in := inner(d)
-		if in == "" {
-			continue
-		}
-		if b, ok := underRO(in); ok {
-			notes = append(notes, fmt.Sprintf("Socket-Maske %s entfällt: liegt unter bereits gesperrtem %s", in, b))
-			continue
-		}
-		add("--tmpfs", in)
-		for _, s := range p.Sockets {
-			if s.Path != "" && pathutil.IsUnder(s.Path, d) {
-				if ok, _ := f.Stat(s.Path); ok {
-					add("--bind", s.Path, inner(s.Path))
+	// Sperren und Socket-Masken (Spec 7.1), Eltern vor Kindern: Eine Sperre in der Ausnahme einer anderen
+	// muss nach dieser eingehängt werden, sonst läge ihr Inhalt wieder offen.
+	regions := []region{}
+	for _, m := range collectMasks(p, f, inner, expand) {
+		if b := hiddenBy(regions, m.in); b != "" {
+			// Liegt schon unter einem schreibgeschützten tmpfs; bwrap könnte den Mountpunkt dort nicht anlegen.
+			notes = append(notes, fmt.Sprintf("%s %s entfällt: liegt unter bereits gesperrtem %s", m.what, m.in, b))
+			for _, e := range m.except {
+				if hiddenBy(regions, inner(e)) != "" {
+					notes = append(notes, fmt.Sprintf("Ausnahme %s entfällt: liegt unter gesperrtem %s", e, b))
 				}
 			}
+			continue
 		}
-		add("--remount-ro", in)
-		remountedRO = append(remountedRO, in)
-	}
-	for _, s := range f.Sockets {
-		if in := inner(s); in != "" {
-			if b, ok := underRO(in); ok {
-				notes = append(notes, fmt.Sprintf("Socket %s entfällt: liegt unter bereits gesperrtem %s", in, b))
-				continue
-			}
-			add("--ro-bind", "/dev/null", in)
+		holes := openHoles(p, f, inner, m.except)
+		if slices.ContainsFunc(holes, func(e string) bool { return inner(e) == m.in }) {
+			continue // die Sperre selbst ist ausgenommen
 		}
+		if !m.dir {
+			add("--ro-bind", "/dev/null", m.in)
+			continue
+		}
+		reg := region{path: m.in}
+		add("--tmpfs", m.in)
+		for _, e := range holes {
+			bindHole(e)
+			reg.holes = append(reg.holes, inner(e))
+		}
+		for _, s := range m.sockets {
+			add("--bind", s, inner(s))
+			reg.holes = append(reg.holes, inner(s))
+		}
+		add("--remount-ro", m.in)
+		regions = append(regions, reg)
 	}
 	if len(f.Sockets) > 0 {
 		notes = append(notes, fmt.Sprintf("%d Unix-Sockets maskiert", len(f.Sockets)))

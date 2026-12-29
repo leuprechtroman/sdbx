@@ -42,8 +42,7 @@
 (deny file-write-unlink (literal (param "R0")))
 
 ;; Sperren (deny gewinnt immer, Spec 5.2)
-(deny file-read* file-write* (subpath (param "P4")))
-(allow file-read* (literal (param "E0")))
+(deny file-read* file-write* (require-all (subpath (param "P4")) (require-not (subpath (param "E0")))))
 
 ;; Netzwerk
 (allow network-outbound (remote ip "localhost:41234"))

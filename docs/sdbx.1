@@ -398,7 +398,14 @@ filesystem:
 The excepted path becomes accessible again — writable if it lies in a
 write area, otherwise read-only; everything else under the
 .Ic deny
-stays blocked. A
+stays blocked.
+Write protection and other
+.Ic deny
+rules inside the exception, including the built-in secret list, stay in force.
+Naming a built-in secret itself unblocks it, with a warning.
+The key has no effect with
+.Ql linux.backend: landlock .
+A
 .Ic deny_except
 that falls under no
 .Ic deny

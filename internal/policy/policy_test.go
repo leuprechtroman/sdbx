@@ -142,6 +142,35 @@ func TestDenyExcept(t *testing.T) {
 	}
 }
 
+// deny_except lässt Sperren und Schreibschutz in der Ausnahme in Kraft und meldet Sonderfälle.
+func TestDenyExceptKeepsOtherRules(t *testing.T) {
+	e := setup(t)
+	p := compile(t, e, "version: 1\nfilesystem:\n  deny: [~/, ~/proj/secret]\n  deny_except: [~/proj]\n")
+	for path, want := range map[string]Access{"main.go": Write, ".git/hooks/x": Read, "secret/x": None} {
+		if got := access(p, filepath.Join(e.ws, path)); got != want {
+			t.Errorf("%s: %s, erwartet %s", path, got, want)
+		}
+	}
+	if !p.Writable(e.ws) || p.Writable(filepath.Join(e.ws, ".git", "hooks")) || p.Denied(e.ws) || !p.Denied(filepath.Join(e.ws, "secret", "x")) {
+		t.Error("Writable/Denied weichen von Evaluate ab")
+	}
+
+	const builtin, missing, landlock = "hebt die eingebaute Sperre", "existiert nicht und bleibt gesperrt", "landlock keine Wirkung"
+	for _, c := range []struct{ yaml, want string }{
+		{"filesystem:\n  deny: [~/]\n  deny_except: [~/proj]\n", ""},
+		{"filesystem:\n  deny_except: [~/.ssh]\n", builtin},
+		{"filesystem:\n  deny: [~/]\n  deny_except: [~/fehlt]\n", missing},
+		{"linux:\n  backend: landlock\nfilesystem:\n  deny: [~/]\n  deny_except: [~/proj]\n", landlock},
+	} {
+		p := compile(t, e, "version: 1\n"+c.yaml)
+		for _, w := range []string{builtin, missing, landlock} {
+			if got := hasIssue(p, w); got != (w == c.want) {
+				t.Errorf("%q: Warnung %q: %v (%+v)", c.yaml, w, got, p.Issues)
+			}
+		}
+	}
+}
+
 func TestDefaultDeny(t *testing.T) {
 	e := setup(t)
 	p := compile(t, e, "version: 1\nfilesystem:\n  default: deny\n  read: [~/notes]\n")
