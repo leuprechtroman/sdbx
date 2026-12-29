@@ -26,6 +26,7 @@ type Common struct {
 	AllowWrite  multi
 	AllowRead   multi
 	Deny        multi
+	DenyExcept  multi
 	AllowDomain multi
 	NoNetwork   bool
 	Integration multi
@@ -95,8 +96,13 @@ func (c *Common) cliFragment(cwd string) (*config.File, error) {
 	if c.Workspace != "" {
 		f.Workspace = &c.Workspace
 	}
-	if len(c.AllowWrite)+len(c.AllowRead)+len(c.Deny) > 0 {
-		f.Filesystem = &config.Filesystem{Write: config.Items(o, c.AllowWrite...), Read: config.Items(o, c.AllowRead...), Deny: config.Items(o, c.Deny...)}
+	if len(c.AllowWrite)+len(c.AllowRead)+len(c.Deny)+len(c.DenyExcept) > 0 {
+		f.Filesystem = &config.Filesystem{
+			Write:      config.Items(o, c.AllowWrite...),
+			Read:       config.Items(o, c.AllowRead...),
+			Deny:       config.Items(o, c.Deny...),
+			DenyExcept: config.Items(o, c.DenyExcept...),
+		}
 	}
 	if len(c.AllowDomain) > 0 || c.NoNetwork {
 		f.Network = &config.Network{Allow: config.Items(o, c.AllowDomain...)}

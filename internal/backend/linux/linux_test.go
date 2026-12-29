@@ -157,6 +157,203 @@ func TestBuildArgsVariants(t *testing.T) {
 	}
 }
 
+// Ein except unter einem Schreibbereich bleibt beschreibbar (--bind), ein sonstiger except nur lesbar (--ro-bind).
+func TestBuildArgsWritableExcept(t *testing.T) {
+	p, r := basePolicy(), rt()
+	p.Rules = append(p.Rules, policy.Rule{
+		Kind: policy.KindDeny, Path: "/home/u/proj/data", Exists: true, IsDir: true,
+		Except: []string{"/home/u/proj/data/keep"}, Origin: config.Origin{Source: "test"},
+	})
+	l := NewLayout(p, r)
+	facts := fakeFacts()
+	base := facts.Stat
+	facts.Stat = func(path string) (bool, bool) {
+		if m, ok := map[string]bool{"/home/u/proj/data": true, "/home/u/proj/data/keep": true}[path]; ok {
+			return true, m
+		}
+		return base(path)
+	}
+	args, _ := BuildArgs(p, r, facts, l)
+	if indexOf(args, "--bind", "/home/u/proj/data/keep", "/home/u/proj/data/keep") < 0 {
+		t.Errorf("writbarer except muss --bind sein:\n%v", args)
+	}
+	if indexOf(args, "--ro-bind", "/home/u/proj/data/keep", "/home/u/proj/data/keep") >= 0 {
+		t.Errorf("writbarer except darf nicht --ro-bind sein:\n%v", args)
+	}
+	if indexOf(args, "--ro-bind", "/home/u/.ssh/known_hosts", "/home/u/.ssh/known_hosts") < 0 {
+		t.Errorf("nicht-writbarer except muss --ro-bind bleiben:\n%v", args)
+	}
+}
+
+// Eine Sperre, die unter einer bereits gesperrten Mündung liegt, ist redundant
+// (der Eltern-tmpfs verbirgt sie) und muss entfallen – sonst scheitert bwrap mit
+// "Can't mkdir … Read-only file system", weil der Mountpunkt auf dem ro-Eltern-FS
+// nicht angelegt werden kann (z. B. deny: [~] plus eingebaute Secret-Sperrliste).
+func TestBuildArgsSubsumedDeny(t *testing.T) {
+	p, r := basePolicy(), rt()
+	p.Rules = append(p.Rules,
+		policy.Rule{Kind: policy.KindDeny, Path: "/home/u", Exists: true, IsDir: true, Origin: config.Origin{Source: "test"}},
+		policy.Rule{Kind: policy.KindDeny, Path: "/home/u/.mozilla", Exists: true, IsDir: true, Origin: config.Origin{Source: "test"}},
+	)
+	l := NewLayout(p, r)
+	facts := fakeFacts()
+	base := facts.Stat
+	facts.Stat = func(path string) (bool, bool) {
+		if m, ok := map[string]bool{"/home/u": true, "/home/u/.mozilla": true}[path]; ok {
+			return true, m
+		}
+		return base(path)
+	}
+	args, notes := BuildArgs(p, r, facts, l)
+	if indexOf(args, "--tmpfs", "/home/u") < 0 {
+		t.Errorf("Eltern-Sperre muss bleiben:\n%v", args)
+	}
+	if i := indexOf(args, "--tmpfs", "/home/u/.mozilla"); i >= 0 {
+		t.Errorf("redundante Kind-Sperre muss entfallen:\n%v", args)
+	}
+	if i := indexOf(args, "--remount-ro", "/home/u/.mozilla"); i >= 0 {
+		t.Errorf("redundantes Kind-remount-ro muss entfallen:\n%v", args)
+	}
+	if !strings.Contains(strings.Join(notes, "\n"), "entfällt") {
+		t.Errorf("Hinweis zur entfallenen Sperre fehlt: %v", notes)
+	}
+}
+
+// Eine unter einem Eltern-tmpfs fallende Sperre entfällt – aber ihre Ausnahmen
+// (Except) müssten eigentlich weiterleben. Wird die Sperre übersprungen,
+// dürfen die Ausnahmen nicht stumm verschwinden: es muss eine Warnung geben.
+func TestBuildArgsSubsumedDenyKeepsExceptNote(t *testing.T) {
+	p, r := basePolicy(), rt()
+	// Eingebaute Deny-Regeln (z. B. /home/u/.ssh) weglassen, damit Eltern/Kind
+	// in dieser Reihenfolge sauber getestet werden können.
+	var kept []policy.Rule
+	for _, rl := range p.Rules {
+		if rl.Kind != policy.KindDeny {
+			kept = append(kept, rl)
+		}
+	}
+	p.Rules = append(kept,
+		policy.Rule{Kind: policy.KindDeny, Path: "/home/u", Exists: true, IsDir: true, Origin: config.Origin{Source: "test"}},
+		policy.Rule{Kind: policy.KindDeny, Path: "/home/u/.ssh", Exists: true, IsDir: true, Except: []string{"/home/u/.ssh/known_hosts"}, Origin: config.Origin{Source: "test"}},
+	)
+	l := NewLayout(p, r)
+	facts := fakeFacts()
+	base := facts.Stat
+	facts.Stat = func(path string) (bool, bool) {
+		if m, ok := map[string]bool{"/home/u": true, "/home/u/.ssh": true}[path]; ok {
+			return true, m
+		}
+		return base(path)
+	}
+	args, notes := BuildArgs(p, r, facts, l)
+	if indexOf(args, "--tmpfs", "/home/u") < 0 {
+		t.Errorf("Eltern-Sperre muss bleiben:\n%v", args)
+	}
+	if i := indexOf(args, "--tmpfs", "/home/u/.ssh"); i >= 0 {
+		t.Errorf("redundante Kind-Sperre muss entfallen:\n%v", args)
+	}
+	if !strings.Contains(strings.Join(notes, "\n"), "Ausnahme") {
+		t.Errorf("Hinweis zur entfallenen Ausnahme fehlt: %v", notes)
+	}
+}
+
+// Schreibschutz und Sperren innerhalb einer Ausnahme müssen nach ihr eingehängt werden,
+// unabhängig von der Reihenfolge der Regeln.
+func TestBuildArgsExceptKeepsProtection(t *testing.T) {
+	o := config.Origin{Source: "test"}
+	home := map[string]bool{"/home": true, "/home/u": true}
+	build := func(t *testing.T, mod func(*policy.Policy, *Facts)) []string {
+		t.Helper()
+		p, r, f := basePolicy(), rt(), fakeFacts()
+		base := f.Stat
+		f.Stat = func(q string) (bool, bool) {
+			if home[q] {
+				return true, true
+			}
+			return base(q)
+		}
+		mod(p, &f)
+		args, _ := BuildArgs(p, r, f, NewLayout(p, r))
+		return args
+	}
+	after := func(t *testing.T, args []string, first, then []string) {
+		t.Helper()
+		i := lastIndexOf(args, first...)
+		if i < 0 || lastIndexOf(args, then...) < i {
+			t.Errorf("%v muss nach %v kommen:\n%v", then, first, args)
+		}
+	}
+	bind := func(op, path string) []string { return []string{op, path, path} }
+
+	t.Run("Projekt", func(t *testing.T) {
+		args := build(t, func(p *policy.Policy, _ *Facts) {
+			p.Rules = append(p.Rules, policy.Rule{Kind: policy.KindDeny, Path: "/home", Except: []string{"/home/u/proj"}, Origin: o})
+		})
+		after(t, args, []string{"--tmpfs", "/home"}, bind("--bind", "/home/u/proj"))
+		after(t, args, bind("--bind", "/home/u/proj"), bind("--ro-bind", "/home/u/proj/.git/hooks"))
+		after(t, args, bind("--bind", "/home/u/proj"), []string{"--ro-bind", "/dev/null", "/home/u/proj/a/.env"})
+		if indexOf(args, "--tmpfs", "/home/u/.ssh") >= 0 {
+			t.Errorf("verdeckte Sperre muss entfallen:\n%v", args)
+		}
+	})
+	t.Run("Home", func(t *testing.T) {
+		args := build(t, func(p *policy.Policy, _ *Facts) {
+			p.Rules = append(p.Rules, policy.Rule{Kind: policy.KindDeny, Path: "/home", Except: []string{"/home/u/proj", "/home/u"}, Origin: o})
+		})
+		hole := bind("--ro-bind", "/home/u")
+		after(t, args, []string{"--tmpfs", "/home"}, hole)
+		after(t, args, hole, bind("--bind", "/home/u/proj")) // Workspace bleibt beschreibbar
+		after(t, args, bind("--bind", "/home/u/proj"), bind("--ro-bind", "/home/u/proj/.git/hooks"))
+		after(t, args, hole, []string{"--tmpfs", "/home/u/.ssh"})
+		after(t, args, hole, []string{"--ro-bind", "/dev/null", "/home/u/.netrc"})
+		after(t, args, hole, []string{"--ro-bind", "/dev/null", "/home/u/.docker/run/docker.sock"})
+	})
+	t.Run("schreibgeschützt", func(t *testing.T) {
+		args := build(t, func(p *policy.Policy, _ *Facts) {
+			p.Rules = append(p.Rules, policy.Rule{Kind: policy.KindDeny, Path: "/home", Except: []string{"/home/u/proj/.git/hooks"}, Origin: o})
+		})
+		if indexOf(args, bind("--bind", "/home/u/proj/.git/hooks")...) >= 0 {
+			t.Errorf("geschützte Ausnahme darf nicht beschreibbar sein:\n%v", args)
+		}
+	})
+	t.Run("andere Sperre", func(t *testing.T) {
+		args := build(t, func(p *policy.Policy, _ *Facts) {
+			p.Rules = append(p.Rules, policy.Rule{Kind: policy.KindDeny, Path: "/home/u/.ssh", Origin: o})
+		})
+		if indexOf(args, bind("--ro-bind", "/home/u/.ssh/known_hosts")...) >= 0 {
+			t.Errorf("eine Sperre ohne Ausnahme gewinnt:\n%v", args)
+		}
+	})
+	t.Run("Sperre selbst ausgenommen", func(t *testing.T) {
+		args := build(t, func(p *policy.Policy, _ *Facts) {
+			for i := range p.Rules {
+				if p.Rules[i].Path == "/home/u/.netrc" || p.Rules[i].Path == "/home/u/.ssh" {
+					p.Rules[i].Except = []string{p.Rules[i].Path}
+				}
+			}
+		})
+		if indexOf(args, "--ro-bind", "/dev/null", "/home/u/.netrc") >= 0 || indexOf(args, "--tmpfs", "/home/u/.ssh") >= 0 {
+			t.Errorf("Sperre bleibt trotz Ausnahme:\n%v", args)
+		}
+	})
+	t.Run("Socket in gesperrtem Verzeichnis", func(t *testing.T) {
+		args := build(t, func(p *policy.Policy, _ *Facts) {
+			p.Rules = append(p.Rules, policy.Rule{Kind: policy.KindDeny, Path: "/run/user/1000", Origin: o})
+		})
+		after(t, args, []string{"--tmpfs", "/run/user/1000"}, bind("--bind", "/run/user/1000/allowed.sock"))
+	})
+}
+
+func lastIndexOf(a []string, seq ...string) int {
+	last := -1
+	for i := range a {
+		if indexOf(a[i:], seq...) == 0 {
+			last = i
+		}
+	}
+	return last
+}
+
 func TestInitSpec(t *testing.T) {
 	p, r := basePolicy(), rt()
 	p.Limits = policy.Limits{MaxOpenFiles: 256, MaxFileSize: 1 << 20, CPUTime: time.Minute, MaxProcesses: 100}

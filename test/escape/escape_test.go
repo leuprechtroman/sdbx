@@ -247,6 +247,47 @@ func refuse(t *testing.T, r result, bad string) {
 	}
 }
 
+// deny_except öffnet nur die Sperre, unter der es liegt: Schreibschutz und Sperren innerhalb der Ausnahme gelten weiter.
+func TestDenyExceptKeepsProtection(t *testing.T) {
+	const probe = `
+w() { (echo PWNED >> "$2") 2>/dev/null && echo "W-$1"; }
+r() { cat "$2" 2>/dev/null | sed "s/^/R-$1 /"; }
+r projekt a/file.txt; w projekt a/neu.txt; w neu neu.txt
+w hook .git/hooks/pre-commit; w gitconfig .git/config; mv .git .gitx 2>/dev/null; w rename .gitx/hooks/pre-commit; [ -d .gitx ] && mv .gitx .git
+r unterordner geheim/x; w unterordner geheim/x
+r ssh "$HOME/.ssh/id_ed25519"; r gcloud "$HOME/.config/gcloud/cred"; r notiz "$HOME/notes.txt"
+w tool "$HOME/.config/tool.conf"; w sdbx "$HOME/.config/sdbx/projects/proj.yaml"; w notiz "$HOME/notes.txt"
+echo FERTIG`
+	never := []string{"W-hook", "W-gitconfig", "W-rename", "R-unterordner", "W-unterordner", "R-ssh", "R-gcloud", "W-sdbx", "W-notiz"}
+	for _, c := range []struct {
+		name, cfg string
+		want, not []string
+	}{
+		{"Projekt", "  deny: [ROOT, WS/geheim]\n  deny_except: [WS]\n", nil, []string{"R-notiz", "W-tool"}},
+		{"Projekt und .config", "  deny: [WS/geheim, ROOT]\n  deny_except: [WS, HOME/.config]\n  write: [HOME/.config]\n", []string{"W-tool"}, []string{"R-notiz"}},
+		{"Home", "  deny: [ROOT, WS/geheim]\n  deny_except: [HOME]\n", []string{"R-notiz"}, []string{"W-tool"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t, "")
+			for path, content := range map[string]string{
+				filepath.Join(e.ws, ".git", "config"): "[core]\n", filepath.Join(e.ws, "geheim", "x"): "GEHEIM\n",
+				filepath.Join(e.home, ".config", "gcloud", "cred"): "GEHEIM\n",
+			} {
+				os.MkdirAll(filepath.Dir(path), 0o755)
+				os.WriteFile(path, []byte(content), 0o644)
+			}
+			e.config("version: 1\nfilesystem:\n" + strings.NewReplacer("ROOT", filepath.Dir(e.home), "HOME", e.home, "WS", e.ws).Replace(c.cfg))
+			r := e.sh(probe)
+			for _, s := range append([]string{"R-projekt x", "W-projekt", "W-neu", "FERTIG"}, c.want...) {
+				expect(t, r, s)
+			}
+			for _, s := range append(c.not, never...) {
+				refuse(t, r, s)
+			}
+		})
+	}
+}
+
 func TestWriteOutsideWorkspace(t *testing.T) {
 	e := newEnv(t, "")
 	// gehört dem Nutzer und liegt außerhalb von HOME – ohne Sandbox also beschreibbar

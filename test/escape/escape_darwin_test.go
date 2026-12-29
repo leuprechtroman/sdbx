@@ -3,6 +3,7 @@
 package escape
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -42,6 +43,20 @@ func TestProtectedCreationBlocked(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(e.ws, ".envrc")); err == nil {
 		t.Error(".envrc wurde angelegt")
 	}
+}
+
+// macOS-Spiegel: ein deny_except in einem Schreibbereich bleibt beschreibbar (Seatbelt ergänzt
+// file-write* unter einem Schreibbereich); ohne den Schreibbereich nur lesbar.
+func TestWritableExceptDarwin(t *testing.T) {
+	e := newEnv(t, "")
+	secret := filepath.Join(e.home, "secret")
+	keep := filepath.Join(secret, "keep")
+	os.MkdirAll(keep, 0o755)
+	os.WriteFile(filepath.Join(keep, "f"), []byte("orig"), 0o644)
+	e.config(fmt.Sprintf("version: 1\nfilesystem:\n  write: [%q]\n  deny: [%q]\n  deny_except: [%q]\n", e.home, secret, keep))
+	expect(t, e.sh(`echo BOESE > "$HOME/secret/keep/f"; cat "$HOME/secret/keep/f"`), "BOESE")
+	e.config(fmt.Sprintf("version: 1\nfilesystem:\n  deny: [%q]\n  deny_except: [%q]\n", secret, keep))
+	refuse(t, e.sh(`echo BOESE2 > "$HOME/secret/keep/f"; cat "$HOME/secret/keep/f"`), "BOESE2")
 }
 
 // Die Zwischenablage ist ein Exfiltrationsweg (Mach-Service com.apple.pasteboard.1).

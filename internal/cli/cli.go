@@ -55,6 +55,7 @@ Globale Flags (run, shell, check, policy, explain, learn):
       --allow-write <pfad>    zusätzlicher Schreibpfad (mehrfach)
       --allow-read <pfad>     zusätzlicher Lesepfad (mehrfach)
       --deny <pfad>           zusätzlich sperren (mehrfach)
+      --deny-except <pfad>    Pfad unter einer Sperre wieder freigeben (mehrfach)
       --allow-domain <muster> Domain freigeben (mehrfach)
       --no-network            kein Netzwerk
       --integration n=w       z. B. clausona=ro, clausona.profiles=all
@@ -83,6 +84,7 @@ func flags(name string, c *Common, w io.Writer) *flag.FlagSet {
 	fs.Var(&c.AllowWrite, "allow-write", "")
 	fs.Var(&c.AllowRead, "allow-read", "")
 	fs.Var(&c.Deny, "deny", "")
+	fs.Var(&c.DenyExcept, "deny-except", "")
 	fs.Var(&c.AllowDomain, "allow-domain", "")
 	fs.BoolVar(&c.NoNetwork, "no-network", false, "")
 	fs.Var(&c.Integration, "integration", "")

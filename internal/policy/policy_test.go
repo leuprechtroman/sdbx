@@ -102,6 +102,75 @@ func TestDenyBeatsDeeperWrite(t *testing.T) {
 	}
 }
 
+// deny_except öffnet ein Loch in einer (konkreten) deny-Regel: z. B. ~/git sperren, ~/git/proj freigeben.
+func TestDenyExcept(t *testing.T) {
+	e := setup(t)
+	for _, d := range []string{filepath.Join(e.home, "git", "proj"), filepath.Join(e.home, "git", "other")} {
+		os.MkdirAll(d, 0o755)
+	}
+	p := compile(t, e, "version: 1\nfilesystem:\n  deny: [~/git]\n  deny_except: [~/git/proj]\n")
+	// Das Loch ist wieder lesbar, der Rest bleibt gesperrt.
+	if got := access(p, filepath.Join(e.home, "git", "proj", "f")); got != Read {
+		t.Errorf("except: Loch soll lesbar sein: %s", got)
+	}
+	if got := access(p, filepath.Join(e.home, "git", "other", "f")); got != None {
+		t.Errorf("Rest unter deny muss gesperrt bleiben: %s", got)
+	}
+	// Der except-Pfad ist an die passende deny-Regel gehängt.
+	for _, r := range p.Rules {
+		if r.Kind == KindDeny && r.Path == filepath.Join(e.home, "git") {
+			if len(r.Except) != 1 || r.Except[0] != filepath.Join(e.home, "git", "proj") {
+				t.Fatalf("Except nicht an die deny-Regel gehängt: %+v", r.Except)
+			}
+		}
+	}
+	// Ein write unter einer excepteten deny-Regel darf nicht als „bleibt gesperrt" gewarnt werden
+	// und macht das Loch beschreibbar.
+	p2 := compile(t, e, "version: 1\nfilesystem:\n  deny: [~/git]\n  deny_except: [~/git/proj]\n  write: [~/git/proj]\n")
+	if got := access(p2, filepath.Join(e.home, "git", "proj", "f")); got != Write {
+		t.Errorf("except unter einem write soll beschreibbar sein: %s", got)
+	}
+	for _, i := range p2.Issues {
+		if strings.Contains(i.Msg, "bleibt gesperrt") {
+			t.Errorf("exceptete write-Regel soll nicht als gesperrt gewarnt werden: %s", i.Msg)
+		}
+	}
+	// Ein deny_except, das unter keiner deny-Regel liegt, hat keine Wirkung und wird gemeldet.
+	p3 := compile(t, e, "version: 1\nfilesystem:\n  deny_except: [~/notes]\n")
+	if !hasIssue(p3, "hat keine Wirkung") {
+		t.Errorf("Warnung für wirkungsloses deny_except fehlt: %+v", p3.Issues)
+	}
+}
+
+// deny_except lässt Sperren und Schreibschutz in der Ausnahme in Kraft und meldet Sonderfälle.
+func TestDenyExceptKeepsOtherRules(t *testing.T) {
+	e := setup(t)
+	p := compile(t, e, "version: 1\nfilesystem:\n  deny: [~/, ~/proj/secret]\n  deny_except: [~/proj]\n")
+	for path, want := range map[string]Access{"main.go": Write, ".git/hooks/x": Read, "secret/x": None} {
+		if got := access(p, filepath.Join(e.ws, path)); got != want {
+			t.Errorf("%s: %s, erwartet %s", path, got, want)
+		}
+	}
+	if !p.Writable(e.ws) || p.Writable(filepath.Join(e.ws, ".git", "hooks")) || p.Denied(e.ws) || !p.Denied(filepath.Join(e.ws, "secret", "x")) {
+		t.Error("Writable/Denied weichen von Evaluate ab")
+	}
+
+	const builtin, missing, landlock = "hebt die eingebaute Sperre", "existiert nicht und bleibt gesperrt", "landlock keine Wirkung"
+	for _, c := range []struct{ yaml, want string }{
+		{"filesystem:\n  deny: [~/]\n  deny_except: [~/proj]\n", ""},
+		{"filesystem:\n  deny_except: [~/.ssh]\n", builtin},
+		{"filesystem:\n  deny: [~/]\n  deny_except: [~/fehlt]\n", missing},
+		{"linux:\n  backend: landlock\nfilesystem:\n  deny: [~/]\n  deny_except: [~/proj]\n", landlock},
+	} {
+		p := compile(t, e, "version: 1\n"+c.yaml)
+		for _, w := range []string{builtin, missing, landlock} {
+			if got := hasIssue(p, w); got != (w == c.want) {
+				t.Errorf("%q: Warnung %q: %v (%+v)", c.yaml, w, got, p.Issues)
+			}
+		}
+	}
+}
+
 func TestDefaultDeny(t *testing.T) {
 	e := setup(t)
 	p := compile(t, e, "version: 1\nfilesystem:\n  default: deny\n  read: [~/notes]\n")

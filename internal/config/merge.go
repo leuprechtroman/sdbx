@@ -109,6 +109,7 @@ type Config struct {
 	FSRead          List
 	FSWrite         List
 	FSDeny          List
+	FSDenyExcept    List
 	FSReadonly      List
 	FSExempt        List
 	FSUnprotect     List
@@ -251,6 +252,7 @@ func (c *Config) Apply(fr Fragment) {
 		c.FSRead = append(c.FSRead, fs.Read...)
 		c.FSWrite = append(c.FSWrite, fs.Write...)
 		c.FSDeny = append(c.FSDeny, fs.Deny...)
+		c.FSDenyExcept = append(c.FSDenyExcept, fs.DenyExcept...)
 		c.FSReadonly = append(c.FSReadonly, fs.Readonly...)
 		c.FSExempt = append(c.FSExempt, fs.Exempt...)
 		c.FSUnprotect = append(c.FSUnprotect, fs.Unprotect...)

@@ -3,7 +3,9 @@ package darwin
 
 import (
 	"fmt"
+	"maps"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -188,6 +190,9 @@ func Generate(p *policy.Policy, rt *backend.Runtime) (Profile, error) {
 				}
 				g.line("(allow file-read* %s)", f)
 			}
+			for _, e := range r.Except {
+				g.line("(allow file-read* (subpath %s))", g.param("E", e))
+			}
 		}
 		if rt.SdbxExe != "" {
 			g.line("(allow file-read* (literal %s))", g.param("X", rt.SdbxExe))
@@ -240,7 +245,9 @@ func Generate(p *policy.Policy, rt *backend.Runtime) (Profile, error) {
 	}
 	g.line("")
 	g.line(";; Sperren (deny gewinnt immer, Spec 5.2)")
-	var excepts []string
+	// Ausnahmen nimmt die Sperre selbst aus, statt sie danach wieder zu erlauben: Eine spätere
+	// allow-Regel würde auch Schreibschutz und andere Sperren innerhalb der Ausnahme aufheben.
+	parents := map[string]bool{}
 	for _, r := range p.Rules {
 		if r.Kind != policy.KindDeny {
 			continue
@@ -249,11 +256,27 @@ func Generate(p *policy.Policy, rt *backend.Runtime) (Profile, error) {
 		if err != nil {
 			return Profile{}, err
 		}
+		if len(r.Except) > 0 {
+			f = "(require-all " + f
+			for _, e := range r.Except {
+				f += " (require-not (subpath " + g.param("E", e) + "))"
+			}
+			f += ")"
+		}
 		g.deny("file-read* file-write* " + f)
-		excepts = append(excepts, r.Except...)
+		if r.Origin.Source != "builtin" {
+			for _, e := range r.Except {
+				for a := filepath.Dir(e); a != e && pathutil.IsUnder(a, r.Path) && a != "/"; a = filepath.Dir(a) {
+					parents[a] = true
+				}
+			}
+		}
 	}
-	for _, e := range excepts {
-		g.line("(allow file-read* (literal %s))", g.param("E", e))
+	if len(parents) > 0 {
+		g.line(";; Elternverzeichnisse von Ausnahmen: nur stat, kein Auflisten (Werkzeuge lösen Pfade schrittweise auf)")
+		for _, a := range slices.Sorted(maps.Keys(parents)) {
+			g.line("(allow file-read-metadata (literal %s))", g.param("M", a))
+		}
 	}
 	g.line("")
 

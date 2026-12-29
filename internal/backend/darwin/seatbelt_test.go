@@ -26,7 +26,7 @@ func testPolicy() *policy.Policy {
 			{Kind: policy.KindWrite, Glob: "/Users/r/.cache/**/x", Regex: `^/Users/r/\.cache/(?:.*/)?x(?:/.*)?$`, Origin: o},
 			{Kind: policy.KindProtected, Path: "/Users/r/proj/.git/hooks", Origin: o},
 			{Kind: policy.KindReadonly, Path: "/Users/r/proj/vendor", Origin: o},
-			{Kind: policy.KindDeny, Path: "/Users/r/.ssh", Except: []string{"/Users/r/.ssh/known_hosts"}, Origin: o},
+			{Kind: policy.KindDeny, Path: "/Users/r/.ssh", Except: []string{"/Users/r/.ssh/known_hosts"}, Origin: config.Origin{Source: "builtin"}},
 		},
 		Net:          policy.NetPolicy{Mode: "proxy", Matcher: &netmatch.Matcher{}, Local: []int{5432}},
 		Sockets:      []policy.SocketRule{{Path: "/private/tmp/cc-daemon-501/ab12cd34/control.sock"}},
@@ -66,9 +66,12 @@ func TestOrderingDenyAfterAllow(t *testing.T) {
 	iw := strings.Index(txt, "(allow file-write*")
 	ip := strings.Index(txt, "(deny file-write*")
 	id := strings.Index(txt, "(deny file-read* file-write*")
-	ie := strings.Index(txt, `(allow file-read* (literal (param "E0")))`)
-	if !(iw < ip && ip < id && id < ie) {
-		t.Fatalf("Reihenfolge falsch: write=%d protect=%d deny=%d except=%d", iw, ip, id, ie)
+	if !(iw < ip && ip < id) {
+		t.Fatalf("Reihenfolge falsch: write=%d protect=%d deny=%d", iw, ip, id)
+	}
+	// Ausnahmen stehen in der Sperre selbst; nach ihr darf kein Dateizugriff mehr erlaubt werden.
+	if !strings.Contains(txt, `(require-not (subpath (param "E0")))`) || strings.Contains(txt[id:], "(allow file-read* ") || strings.Contains(txt[id:], "(allow file-write*") {
+		t.Fatalf("Ausnahme falsch umgesetzt:\n%s", txt)
 	}
 	if !strings.Contains(txt, "(deny file-ioctl (ioctl-command TIOCSTI))") {
 		t.Fatal("TIOCSTI-Filter fehlt")
@@ -78,6 +81,41 @@ func TestOrderingDenyAfterAllow(t *testing.T) {
 	}
 	if strings.Contains(txt, "/Users/r/proj\"") {
 		t.Fatal("Pfade müssen als Parameter übergeben werden")
+	}
+}
+
+// Eine Ausnahme gilt für den ganzen Ordner und nur für ihre Sperre: Danach folgt keine
+// allow-Regel, die Schreibschutz oder andere Sperren darin aufheben würde.
+func TestExceptKeepsOtherRules(t *testing.T) {
+	o := config.Origin{Source: "test"}
+	p := &policy.Policy{
+		Platform: "darwin", Workspace: "/Users/r/proj", FSDefault: "deny",
+		Rules: []policy.Rule{
+			{Kind: policy.KindWrite, Path: "/Users/r/proj", Origin: o},
+			{Kind: policy.KindDeny, Path: "/Users", Origin: o, Except: []string{"/Users/r/proj"}},
+			{Kind: policy.KindDeny, Path: "/Users/r/proj/secret", Origin: o},
+		},
+	}
+	prof, err := Generate(p, &backend.Runtime{ProxyPort: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	txt := prof.Text
+	hole := strings.Index(txt, `(deny file-read* file-write* (require-all (subpath (param "P1")) (require-not (subpath (param "P0")))))`)
+	if hole < 0 {
+		t.Fatalf("Sperre mit Ausnahme fehlt:\n%s", txt)
+	}
+	if !strings.Contains(txt[hole:], `(deny file-read* file-write* (subpath (param "P2")))`) {
+		t.Errorf("Sperre innerhalb der Ausnahme fehlt:\n%s", txt)
+	}
+	for _, bad := range []string{"(allow file-read* ", "(allow file-write*"} {
+		if strings.Contains(txt[hole:], bad) {
+			t.Errorf("%q nach den Sperren:\n%s", bad, txt)
+		}
+	}
+	// Elternverzeichnisse: nur Metadaten
+	if n := strings.Count(txt[hole:], "(allow file-read-metadata (literal "); n != 2 {
+		t.Errorf("Metadaten für /Users und /Users/r erwartet, %d Regeln:\n%s", n, txt)
 	}
 }
 
@@ -144,7 +182,7 @@ func TestRunMarker(t *testing.T) {
 	for _, want := range []string{
 		`(deny default (with message "sdbx-run:abc123"))`,
 		`(deny file-ioctl (ioctl-command TIOCSTI) (with message "sdbx-run:abc123"))`,
-		`(deny file-read* file-write* (subpath (param "P4")) (with message "sdbx-run:abc123"))`,
+		`(deny file-read* file-write* (require-all (subpath (param "P4")) (require-not (subpath (param "E0")))) (with message "sdbx-run:abc123"))`,
 		`(deny mach-lookup (global-name "com.apple.analyticsd") (with no-report))`,
 	} {
 		if !strings.Contains(txt, want) {
