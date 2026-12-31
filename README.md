@@ -128,6 +128,26 @@ sdbx policy --format yaml
 sdbx learn -- npm install      # collect violations, print a YAML suggestion
 ```
 
+## Sockets
+
+By default sdbx **masks the Unix sockets of other services**, so a sandboxed command cannot reach the Docker daemon, D-Bus, X11 or a running agent. On Linux the mask covers the well-known locations — Docker, Podman, containerd, D-Bus, X11, `~/.gnupg`, `~/.docker`, Colima, OrbStack, Lima, `~/.local/share/containers` — plus a scan of `/run`, `/var/run` and `/tmp`: a socket *file* is bound to `/dev/null`, a socket *directory* is replaced by a read-only tmpfs. On macOS the same masking is enforced in the Seatbelt profile.
+
+Re-open one with `sockets.allow` — a path, a directory or a glob:
+
+```yaml
+sockets:
+  allow:
+    - /var/run/docker.sock
+```
+
+### Docker
+
+The common case is the Docker socket. With `sockets.allow: [/var/run/docker.sock]` the sandboxed process can `docker ps`, build and run containers. sdbx just stops masking the socket; the read-only mount of `/` then exposes it and `connect()` succeeds — verified by the escape test `TestDockerSocketBlocked`. No relay is needed.
+
+Local TCP services are separate: reach a host port from inside the sandbox with `network.local` (the supervisor relays it to `127.0.0.1`); all other outbound traffic goes through the built-in proxy.
+
+**Residual risk (Linux):** masking applies to sockets that exist when the sandbox starts; a socket created outside the workspace and private `/tmp` *after* start is not masked (see Limitations).
+
 ## Commands
 
 | Command | Purpose |
